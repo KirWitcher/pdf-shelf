@@ -1,43 +1,43 @@
 # PDF Shelf
 
-PDF Shelf — локальный просмотрщик PDF для Android 8.0 и новее. Интерфейс на русском языке.
+PDF Shelf is an offline PDF reader for Android 8.0 and later. The app interface is in Russian.
 
-## Установка
+## Install
 
-Скачайте файл `PDF-Shelf-1.0.apk` из раздела [Releases](../../releases) и откройте его на Android. Если система предложит разрешить установку из этого источника, включите разрешение для приложения, которым открываете APK.
+Download `PDF-Shelf-1.0.apk` from [GitHub Releases](../../releases/latest) and open it on your Android device. If Android asks for permission to install apps from that source, allow it for the app you used to open the APK.
 
-Версия 1.0 собрана с отладочной подписью для ручной установки. Подпись APK проверена. Проверка интерфейса на устройстве ещё не проводилась.
+The APK uses a debug signing key for manual installation. Its signature has been verified. The app has yet to be tested on a device.
 
-## Возможности
+## Features
 
-- Импорт одного или нескольких PDF из системного приложения «Файлы».
-- Библиотека с миниатюрами первых страниц и поиском по названию.
-- Перелистывание свайпами или кнопками, переход к указанной странице, масштабирование жестом и двойным касанием.
-- Запоминание последней прочитанной страницы.
-- Переименование, копирование, экспорт, отправка через меню Android и удаление.
+- Import one or more PDFs using the Android file picker.
+- Browse first-page thumbnails and search the library by filename.
+- Turn pages with swipes or buttons, jump to a page, and zoom with pinch or double tap.
+- Resume reading from the last viewed page.
+- Rename, duplicate, export, share, and delete library files.
 
-При импорте PDF Shelf создаёт локальную копию во внутреннем хранилище приложения. Переименование и удаление затрагивают эту копию. Чтобы оставить файл вне библиотеки, используйте «Сохранить как…». Приложение работает без интернета и не запрашивает доступ ко всему хранилищу телефона.
+Importing creates a copy in the app's private storage. Renaming or deleting a library file affects that copy. Use **Save as** to export a copy to a folder of your choice. The app requires no internet connection or broad storage permissions.
 
-## Сборка
+## Build from source
 
-Нужны Android Studio или JDK 17+, Android SDK Platform 37 и Android SDK Build-Tools 36.0.0. Откройте корень репозитория в Android Studio или задайте переменную окружения `ANDROID_HOME`.
+Use Android Studio or JDK 17+, Android SDK Platform 37, and Android SDK Build-Tools 36.0.0. Open the repository in Android Studio or set `ANDROID_HOME` to the SDK location.
 
-На Windows выполните:
+On Windows:
 
 ```powershell
 .\gradlew.bat :app:assembleDebug :app:lintDebug
 ```
 
-На macOS и Linux выполните:
+On macOS or Linux:
 
 ```sh
 ./gradlew :app:assembleDebug :app:lintDebug
 ```
 
-Готовый APK — `app/build/outputs/apk/debug/app-debug.apk`. Отчёт Lint — `app/build/reports/lint-results-debug.html`.
+The APK is written to `app/build/outputs/apk/debug/app-debug.apk`. The lint report is at `app/build/reports/lint-results-debug.html`.
 
-Приложение написано на Java и использует системный `PdfRenderer` для страниц и миниатюр. Поддержка iOS в версии 1.0 отсутствует.
+PDF Shelf is written in Java and uses Android's built-in `PdfRenderer` for page rendering and thumbnails. Version 1.0 supports Android.
 
-## Лицензия
+## License
 
 [MIT](LICENSE)
