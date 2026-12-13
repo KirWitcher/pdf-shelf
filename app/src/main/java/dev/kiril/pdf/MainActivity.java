@@ -3,10 +3,14 @@ package dev.kiril.pdf;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.ClipData;
+import android.content.ComponentName;
 import android.content.Intent;
+import android.content.ActivityNotFoundException;
 import android.database.Cursor;
 import android.graphics.Bitmap;
+import android.graphics.Canvas;
 import android.graphics.Color;
+import android.graphics.Paint;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.pdf.PdfRenderer;
@@ -15,11 +19,15 @@ import android.os.Bundle;
 import android.os.ParcelFileDescriptor;
 import android.provider.OpenableColumns;
 import android.text.Editable;
+import android.text.Layout;
+import android.text.StaticLayout;
+import android.text.TextPaint;
 import android.text.TextWatcher;
 import android.util.LruCache;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
+import android.webkit.WebView;
 import android.widget.BaseAdapter;
 import android.widget.Button;
 import android.widget.EditText;
@@ -60,6 +68,8 @@ public final class MainActivity extends Activity {
     private Button previous, next;
     private BaseAdapter adapter;
     private PageView pageView;
+    private WebView documentView;
+    private DocumentPreview document;
     private String filter = "";
     private int page, pageCount, screen;
     private volatile int request;
@@ -90,7 +100,7 @@ public final class MainActivity extends Activity {
 
     private void handleIntent(Intent intent) {
         if (Intent.ACTION_VIEW.equals(intent.getAction()) && intent.getData() != null) {
-            importPdf(intent.getData());
+            importFiles(java.util.Collections.singletonList(intent.getData()), true, intent.getType());
         }
     }
 
@@ -105,6 +115,7 @@ public final class MainActivity extends Activity {
         preview.shutdownNow();
         reader.shutdownNow();
         files.shutdown();
+        closeDocumentView();
         super.onDestroy();
     }
 
@@ -159,9 +170,19 @@ public final class MainActivity extends Activity {
 
     private void startScreen() {
         ++screen;
+        closeDocumentView();
         root = column();
         root.setBackgroundColor(PAPER);
         setContentView(root);
+    }
+
+    private void closeDocumentView() {
+        document = null;
+        if (documentView != null) {
+            ((ViewGroup) documentView.getParent()).removeView(documentView);
+            documentView.destroy();
+            documentView = null;
+        }
     }
 
     private void showLibrary() {
@@ -173,13 +194,13 @@ public final class MainActivity extends Activity {
 
         LinearLayout header = row();
         LinearLayout headings = column();
-        TextView title = label("Мои PDF", 30, INK);
+        TextView title = label("Документы", 30, INK);
         title.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
         headings.addView(title);
         libraryCount = label("", 14, MUTED);
         headings.addView(libraryCount);
         header.addView(headings, new LinearLayout.LayoutParams(0, -2, 1));
-        header.addView(button("+ Добавить", true, this::pickPdf));
+        header.addView(button("+ Добавить", true, this::pickDocuments));
         root.addView(header);
 
         EditText search = new EditText(this);
@@ -231,7 +252,7 @@ public final class MainActivity extends Activity {
     private void refreshLibrary() {
         if (opened != null) return;
         visibleFiles.clear();
-        File[] all = folder.listFiles(file -> file.isFile() && isPdf(file.getName()));
+        File[] all = folder.listFiles(file -> file.isFile() && DocumentType.forName(file.getName()) != null);
         if (all != null) {
             Arrays.sort(all, Comparator.comparingLong(File::lastModified).reversed());
             String needle = filter.trim().toLowerCase(Locale.ROOT);
@@ -240,7 +261,7 @@ public final class MainActivity extends Activity {
             }
         }
         libraryCount.setText("Файлов: " + (all == null ? 0 : all.length));
-        empty.setText(filter.trim().isEmpty() ? "Здесь будут ваши документы.\nДобавьте PDF через системный выбор файлов." : "Файлы не найдены");
+        empty.setText(filter.trim().isEmpty() ? "Добавьте PDF, документы, таблицы или презентации." : "Файлы не найдены");
         empty.setVisibility(visibleFiles.isEmpty() ? View.VISIBLE : View.GONE);
         adapter.notifyDataSetChanged();
     }
@@ -281,6 +302,7 @@ public final class MainActivity extends Activity {
 
         void bind(File item) {
             file = item;
+            DocumentType type = DocumentType.forName(item.getName());
             name.setText(item.getName());
             detail.setText(android.text.format.Formatter.formatShortFileSize(MainActivity.this, item.length())
                     + "  ·  " + DateFormat.getDateInstance(DateFormat.SHORT).format(item.lastModified()));
@@ -296,20 +318,47 @@ public final class MainActivity extends Activity {
             int currentScreen = screen;
             preview.execute(() -> {
                 try {
-                    Bitmap bitmap = render(item, 0, 180).bitmap;
+                    Bitmap bitmap = type == DocumentType.PDF
+                            ? render(item, 0, 180).bitmap : documentThumbnail(item, type);
                     thumbnails.put(key, bitmap);
                     ui(() -> {
                         if (screen == currentScreen && key.equals(cover.getTag())) cover.setImageBitmap(bitmap);
                     });
-                } catch (IOException | RuntimeException ignored) {
-                    // Keep the document icon if the first page cannot be rendered.
+                } catch (Exception | LinkageError ignored) {
+                    // Keep the file icon if its contents cannot be previewed.
                 }
             });
         }
     }
 
+    private Bitmap documentThumbnail(File file, DocumentType type) {
+        String text = "";
+        try {
+            text = DocumentPreview.read(file, type, true).excerpt();
+        } catch (Exception | LinkageError ignored) {
+            // The type label still identifies locked and unrecognized documents.
+        }
+        Bitmap bitmap = Bitmap.createBitmap(112, 140, Bitmap.Config.ARGB_8888);
+        Canvas canvas = new Canvas(bitmap);
+        canvas.drawColor(0xffedf0ea);
+        TextPaint title = new TextPaint(Paint.ANTI_ALIAS_FLAG);
+        title.setColor(GREEN);
+        title.setTextSize(20);
+        title.setTypeface(Typeface.DEFAULT_BOLD);
+        canvas.drawText(type.name(), 10, 28, title);
+        TextPaint excerpt = new TextPaint(Paint.ANTI_ALIAS_FLAG);
+        excerpt.setColor(MUTED);
+        excerpt.setTextSize(12);
+        canvas.translate(10, 37);
+        StaticLayout.Builder.obtain(text, 0, text.length(), excerpt, 92)
+                .setAlignment(Layout.Alignment.ALIGN_NORMAL).setMaxLines(6)
+                .setEllipsize(android.text.TextUtils.TruncateAt.END).build().draw(canvas);
+        return bitmap;
+    }
+
     private void open(File file) {
-        if (!file.isFile()) return;
+        DocumentType type = DocumentType.forName(file.getName());
+        if (!file.isFile() || type == null) return;
         opened = file;
         pageCount = 0;
         startScreen();
@@ -331,9 +380,21 @@ public final class MainActivity extends Activity {
 
         FrameLayout area = new FrameLayout(this);
         root.addView(area, new LinearLayout.LayoutParams(-1, 0, 1));
-        pageView = new PageView(this, () -> move(-1), () -> move(1));
-        pageView.setContentDescription("Страница PDF");
-        area.addView(pageView, new FrameLayout.LayoutParams(-1, -1));
+        if (type == DocumentType.PDF) {
+            pageView = new PageView(this, () -> move(-1), () -> move(1));
+            pageView.setContentDescription("Страница PDF");
+            area.addView(pageView, new FrameLayout.LayoutParams(-1, -1));
+        } else {
+            pageView = null;
+            documentView = new WebView(this);
+            documentView.getSettings().setAllowFileAccess(false);
+            documentView.getSettings().setAllowContentAccess(false);
+            documentView.getSettings().setBlockNetworkLoads(true);
+            documentView.getSettings().setBuiltInZoomControls(true);
+            documentView.getSettings().setDisplayZoomControls(false);
+            documentView.setVisibility(View.INVISIBLE);
+            area.addView(documentView, new FrameLayout.LayoutParams(-1, -1));
+        }
         status = label("", 16, INK);
         status.setGravity(Gravity.CENTER);
         status.setPadding(dp(26), 0, dp(26), 0);
@@ -353,11 +414,51 @@ public final class MainActivity extends Activity {
         footer.addView(pageLabel, new LinearLayout.LayoutParams(0, -2, 1));
         footer.addView(next);
         root.addView(footer);
-        loadPage(getPreferences(MODE_PRIVATE).getInt(file.getName(), 0));
+        int saved = getPreferences(MODE_PRIVATE).getInt(file.getName(), 0);
+        if (type == DocumentType.PDF) loadPage(saved);
+        else loadDocument(file, type, saved);
+    }
+
+    private void loadDocument(File file, DocumentType type, int saved) {
+        int token = ++request;
+        updateControls();
+        status.setText("Загрузка предпросмотра…");
+        reader.execute(() -> {
+            if (request != token) return;
+            try {
+                DocumentPreview result = DocumentPreview.read(file, type, false);
+                ui(() -> {
+                    if (token != request) return;
+                    document = result;
+                    pageCount = result.sections.size();
+                    showSection(Math.max(0, Math.min(saved, pageCount - 1)));
+                });
+            } catch (Exception | LinkageError error) {
+                android.util.Log.w("PdfShelf", "Document preview failed for " + type, error);
+                ui(() -> {
+                    if (token == request) status.setText("Не удалось создать предпросмотр.\nОткройте файл в другом приложении через меню ⋯.");
+                });
+            }
+        });
+    }
+
+    private void showSection(int index) {
+        page = index;
+        String html = document.sections.get(index).html(document.limited);
+        documentView.loadDataWithBaseURL(null, html, "text/html", "UTF-8", null);
+        documentView.setVisibility(View.VISIBLE);
+        status.setVisibility(View.GONE);
+        updateControls();
+        getPreferences(MODE_PRIVATE).edit().putInt(opened.getName(), page).apply();
     }
 
     private void move(int offset) {
-        if (pageCount > 0 && page + offset >= 0 && page + offset < pageCount) loadPage(page + offset);
+        if (pageCount > 0 && page + offset >= 0 && page + offset < pageCount) navigate(page + offset);
+    }
+
+    private void navigate(int index) {
+        if (document == null) loadPage(index);
+        else showSection(index);
     }
 
     private void jump() {
@@ -365,12 +466,12 @@ public final class MainActivity extends Activity {
         EditText input = new EditText(this);
         input.setInputType(android.text.InputType.TYPE_CLASS_NUMBER);
         input.setHint("1–" + pageCount);
-        new AlertDialog.Builder(this).setTitle("Перейти к странице").setView(input)
+        new AlertDialog.Builder(this).setTitle(document == null ? "Перейти к странице" : "Перейти к разделу").setView(input)
                 .setNegativeButton("Отмена", null).setPositiveButton("Перейти", (dialog, which) -> {
                     try {
                         int index = Integer.parseInt(input.getText().toString()) - 1;
                         if (index < 0 || index >= pageCount) throw new NumberFormatException();
-                        loadPage(index);
+                        navigate(index);
                     } catch (NumberFormatException error) {
                         message("Введите число от 1 до " + pageCount);
                     }
@@ -454,14 +555,11 @@ public final class MainActivity extends Activity {
         }
     }
 
-    private boolean isPdf(String name) {
-        return name.toLowerCase(Locale.ROOT).endsWith(".pdf");
-    }
-
-    private void pickPdf() {
+    private void pickDocuments() {
         if (busy) return;
         Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT)
-                .addCategory(Intent.CATEGORY_OPENABLE).setType("application/pdf");
+                .addCategory(Intent.CATEGORY_OPENABLE).setType("*/*")
+                .putExtra(Intent.EXTRA_MIME_TYPES, DocumentType.mimeTypes());
         intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
         startActivityForResult(intent, IMPORT);
     }
@@ -477,32 +575,34 @@ public final class MainActivity extends Activity {
         } else if (code == IMPORT && result == RESULT_OK && data != null) {
             ClipData clip = data.getClipData();
             if (clip == null) {
-                if (data.getData() != null) importFiles(java.util.Collections.singletonList(data.getData()), false);
+                if (data.getData() != null) importFiles(java.util.Collections.singletonList(data.getData()), false, null);
             } else {
                 ArrayList<Uri> selected = new ArrayList<>();
                 for (int i = 0; i < clip.getItemCount(); i++) {
                     Uri uri = clip.getItemAt(i).getUri();
                     if (uri != null) selected.add(uri);
                 }
-                importFiles(selected, false);
+                importFiles(selected, false, null);
             }
         }
     }
 
-    private void importPdf(Uri uri) {
-        importFiles(java.util.Collections.singletonList(uri), true);
-    }
-
-    private void importFiles(java.util.List<Uri> sources, boolean openWhenDone) {
+    private void importFiles(java.util.List<Uri> sources, boolean openWhenDone, String intentMime) {
         if (busy || sources.isEmpty()) return;
         busy = true;
-        message("Добавление PDF…");
+        message("Добавление документов…");
         files.execute(() -> {
             File first = null;
             int failed = 0;
             for (Uri uri : sources) {
                 try {
-                    File destination = uniqueFile(displayName(uri));
+                    if (!"content".equals(uri.getScheme())) throw new IOException("Unsupported URI scheme");
+                    String name = displayName(uri);
+                    DocumentType type = DocumentType.forName(name);
+                    if (type == null) type = DocumentType.forMime(getContentResolver().getType(uri));
+                    if (type == null) type = DocumentType.forMime(intentMime);
+                    if (type == null) throw new IOException("Unsupported document type");
+                    File destination = uniqueFile(name, type);
                     try (InputStream input = getContentResolver().openInputStream(uri)) {
                         if (input == null) throw new IOException("Missing stream");
                         addFile(input, destination);
@@ -533,24 +633,24 @@ public final class MainActivity extends Activity {
         } catch (RuntimeException ignored) {
             // Some providers support streaming without exposing metadata.
         }
-        return "Документ.pdf";
+        String path = uri.getLastPathSegment();
+        return path != null && DocumentType.forName(path) != null ? path : "Документ";
     }
 
-    private String safeName(String value) {
+    private String safeStem(String value, DocumentType type) {
         String name = value.replace('/', '_').replace('\\', '_').replaceAll("[\\p{Cntrl}]", "").trim();
-        if (isPdf(name)) name = name.substring(0, name.length() - 4).trim();
+        name = type.stem(name).trim();
         if (name.isEmpty() || name.equals(".") || name.equals("..")) name = "Документ";
         int count = name.codePointCount(0, name.length());
         if (count > 55) name = name.substring(0, name.offsetByCodePoints(0, 55));
-        return name + ".pdf";
+        return name;
     }
 
-    private File uniqueFile(String value) {
-        String name = safeName(value);
-        String stem = name.substring(0, name.length() - 4);
-        File candidate = new File(folder, name);
+    private File uniqueFile(String value, DocumentType type) {
+        String stem = safeStem(value, type);
+        File candidate = new File(folder, stem + type.extension);
         for (int number = 2; candidate.exists(); number++) {
-            candidate = new File(folder, stem + " (" + number + ").pdf");
+            candidate = new File(folder, stem + " (" + number + ")" + type.extension);
         }
         return candidate;
     }
@@ -575,7 +675,9 @@ public final class MainActivity extends Activity {
 
     private void options(File file) {
         if (file == null || busy || !file.isFile()) return;
-        String[] actions = {"Сохранить как…", "Переименовать", "Отправить…", "Копировать в библиотеке", "Удалить"};
+        String[] actions = DocumentType.forName(file.getName()) == DocumentType.PDF
+                ? new String[]{"Сохранить как…", "Переименовать", "Отправить…", "Копировать в библиотеке", "Удалить"}
+                : new String[]{"Сохранить как…", "Переименовать", "Отправить…", "Копировать в библиотеке", "Удалить", "Открыть в другом приложении…"};
         new AlertDialog.Builder(this).setTitle(file.getName()).setItems(actions, (dialog, choice) -> {
             switch (choice) {
                 case 0: export(file); break;
@@ -583,6 +685,7 @@ public final class MainActivity extends Activity {
                 case 2: share(file); break;
                 case 3: duplicate(file); break;
                 case 4: delete(file); break;
+                case 5: openExternally(file); break;
             }
         }).show();
     }
@@ -590,7 +693,7 @@ public final class MainActivity extends Activity {
     private void export(File file) {
         exportFile = file;
         Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT)
-                .addCategory(Intent.CATEGORY_OPENABLE).setType("application/pdf")
+                .addCategory(Intent.CATEGORY_OPENABLE).setType(DocumentType.forName(file.getName()).mime)
                 .putExtra(Intent.EXTRA_TITLE, file.getName());
         startActivityForResult(intent, EXPORT);
     }
@@ -620,10 +723,11 @@ public final class MainActivity extends Activity {
         EditText input = new EditText(this);
         input.setSingleLine(true);
         String oldName = file.getName();
-        String stem = oldName.substring(0, oldName.length() - 4);
+        DocumentType type = DocumentType.forName(oldName);
+        String stem = type.stem(oldName);
         input.setText(stem);
         input.selectAll();
-        AlertDialog dialog = new AlertDialog.Builder(this).setTitle("Переименовать PDF")
+        AlertDialog dialog = new AlertDialog.Builder(this).setTitle("Переименовать файл")
                 .setView(input).setNegativeButton("Отмена", null).setPositiveButton("Сохранить", null).create();
         dialog.show();
         dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
@@ -632,7 +736,7 @@ public final class MainActivity extends Activity {
                 input.setError("Введите имя");
                 return;
             }
-            File target = new File(folder, safeName(value));
+            File target = new File(folder, safeStem(value, type) + type.extension);
             if (target.equals(file)) {
                 dialog.dismiss();
                 return;
@@ -657,12 +761,26 @@ public final class MainActivity extends Activity {
 
     private void share(File file) {
         Uri uri = PdfProvider.uri(file);
-        Intent intent = new Intent(Intent.ACTION_SEND).setType("application/pdf")
+        Intent intent = new Intent(Intent.ACTION_SEND).setType(DocumentType.forName(file.getName()).mime)
                 .putExtra(Intent.EXTRA_STREAM, uri)
-                
                 .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
         intent.setClipData(ClipData.newUri(getContentResolver(), file.getName(), uri));
-        startActivity(Intent.createChooser(intent, "Отправить PDF"));
+        startActivity(Intent.createChooser(intent, "Отправить файл"));
+    }
+
+    private void openExternally(File file) {
+        Uri uri = PdfProvider.uri(file);
+        Intent view = new Intent(Intent.ACTION_VIEW)
+                .setDataAndType(uri, DocumentType.forName(file.getName()).mime)
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        Intent chooser = Intent.createChooser(view, "Открыть файл");
+        chooser.putExtra(Intent.EXTRA_EXCLUDE_COMPONENTS,
+                new ComponentName[]{new ComponentName(this, MainActivity.class)});
+        try {
+            startActivity(chooser);
+        } catch (ActivityNotFoundException error) {
+            message("Нет приложения для открытия файла");
+        }
     }
 
     private void duplicate(File file) {
@@ -670,7 +788,7 @@ public final class MainActivity extends Activity {
         files.execute(() -> {
             boolean success = false;
             try (InputStream input = new FileInputStream(file)) {
-                addFile(input, uniqueFile(file.getName()));
+                addFile(input, uniqueFile(file.getName(), DocumentType.forName(file.getName())));
                 success = true;
             } catch (IOException | RuntimeException ignored) {
                 // Report the failure on the main thread.

@@ -25,14 +25,14 @@ public final class PdfProvider extends ContentProvider {
     private File file(Uri uri) {
         String name = uri.getLastPathSegment();
         if (uri.getPathSegments().size() != 1 || name == null || name.contains("/")
-                || name.contains("\\") || !name.toLowerCase(java.util.Locale.ROOT).endsWith(".pdf")) {
-            throw new IllegalArgumentException("Invalid PDF path");
+                || name.contains("\\") || DocumentType.forName(name) == null) {
+            throw new IllegalArgumentException("Invalid document path");
         }
         return new File(library(getContext()), name);
     }
 
     @Override public boolean onCreate() { return true; }
-    @Override public String getType(Uri uri) { return "application/pdf"; }
+    @Override public String getType(Uri uri) { return DocumentType.forName(file(uri).getName()).mime; }
 
     @Override public ParcelFileDescriptor openFile(Uri uri, String mode) throws FileNotFoundException {
         if (!"r".equals(mode)) throw new FileNotFoundException();

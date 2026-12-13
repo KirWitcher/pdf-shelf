@@ -7,7 +7,16 @@ android {
         applicationId = "dev.kiril.pdf"
         minSdk = 26
         targetSdk = 34
-        versionCode = 1
-        versionName = "1.0"
+        versionCode = 2
+        versionName = "1.1.0"
     }
+    packaging {
+        resources {
+            merges += setOf("META-INF/LICENSE*", "META-INF/NOTICE*", "META-INF/DEPENDENCIES")
+        }
+    }
+}
+
+dependencies {
+    implementation("org.apache.poi:poi-scratchpad:5.5.1")
 }
